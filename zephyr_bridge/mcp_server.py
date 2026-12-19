@@ -9,7 +9,7 @@ from mcp.types import ToolAnnotations
 from pydantic import Field, StrictBool
 
 from .cli import runtime_argument
-from .models import Result, WriteOperation
+from .models import CommandId, Result, WriteOperation
 from .protocol import request
 
 Level = Annotated[int, Field(strict=True, ge=0)]
@@ -19,13 +19,13 @@ Minutes = Annotated[int, Field(strict=True, ge=0, le=10)]
 def make_server(runtime: Path) -> MCPServer:
     server = MCPServer(
         "Zephyr Connect",
-        version="0.1.0",
+        version="0.2.1",
         website_url="https://olearygood.com/",
         instructions=(
             "Read the hood state when asked. Change a setting only after the user explicitly requests "
             "the exact value and confirms the action. The worker also requires control to be enabled. "
             "An uncertain response may mean the command took effect. Read the hood, tell the user "
-            "what was observed, and wait for a new explicit command. Never automatically repeat a write."
+            "what was observed, and wait for the user to explicitly acknowledge the specific pending command. Never automatically repeat a write."
         ),
         log_level="WARNING",
     )
@@ -42,14 +42,28 @@ def make_server(runtime: Path) -> MCPServer:
         """Show the last reported hood state, timestamp, availability, and command readiness from the local worker."""
         return await request(runtime, "status")
 
+    @server.tool(annotations=read_hint)
+    async def read_hood() -> Result:
+        """Fetch fresh cloud state without clearing the earlier-command barrier. This never actuates the hood."""
+        return await request(runtime, "read")
+
+    @server.tool(annotations=read_hint)
+    async def get_command_recovery() -> Result:
+        """Show the current pending command, including its unique recovery ID."""
+        return await request(runtime, "recovery_status")
+
     @server.tool(
         annotations=ToolAnnotations(
             read_only_hint=False, destructive_hint=False, open_world_hint=True
         )
     )
-    async def read_hood() -> Result:
-        """Fetch fresh cloud state. A successful online read clears the local earlier-command barrier. This never actuates the hood."""
-        return await request(runtime, "read")
+    async def acknowledge_hood_command(command_id: CommandId, checked: StrictBool) -> Result:
+        """Only after the user checks the actual hood and explicitly requests recovery, acknowledge this exact pending command using its ID. Fetch fresh state. Never actuates the hood."""
+        if checked is not True:
+            return Result(
+                ok=False, outcome="refused", error="Ask the user to check the actual hood first."
+            )
+        return await request(runtime, "acknowledge", command_id=command_id)
 
     async def control(operation: WriteOperation, value: int, confirm: bool) -> Result:
         if confirm is not True:
@@ -62,7 +76,7 @@ def make_server(runtime: Path) -> MCPServer:
 
     @server.tool(annotations=write_hint)
     async def set_fan_speed(level: Level, confirm: StrictBool) -> Result:
-        """Set fan speed to a discrete level. Zero turns the fan off. Read capabilities first, use an expressly requested level, and set confirm to true only with the user's approval. A failed or uncertain result requires a fresh read and new request. Never retry automatically."""
+        """Set fan speed to a discrete level. Zero turns the fan off. Read capabilities first, use an expressly requested level, and set confirm to true only with the user's approval. An uncertain result requires explicit recovery for its pending command and a new request. Never retry automatically."""
         return await control("fan", level, confirm)
 
     @server.tool(annotations=write_hint)

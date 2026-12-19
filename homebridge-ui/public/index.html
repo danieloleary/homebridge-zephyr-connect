@@ -1,0 +1,185 @@
+<link rel="stylesheet" href="style.css" />
+<div class="zm" id="zephyr-settings">
+  <header class="zm-hero">
+    <img class="zm-icon" src="icon.png" width="64" height="64" alt="" />
+    <div>
+      <h1>Zephyr Connect</h1>
+      <p>Your kitchen hood in Apple Home.</p>
+    </div>
+    <button
+      type="button"
+      class="zm-button zm-icon-button"
+      id="refresh"
+      aria-label="Refresh connection status"
+    >
+      ↻
+    </button>
+  </header>
+  <section class="zm-status" id="connection-status" aria-live="polite">
+    <span class="zm-status-dot" aria-hidden="true"></span>
+    <div>
+      <strong id="status-title">Checking connection</strong>
+      <p id="status-description">One moment while we check your settings.</p>
+    </div>
+  </section>
+
+  <section class="zm-card" id="legacy-card" hidden>
+    <h2>Existing connection</h2>
+    <p>
+      This installation uses a separate worker. Set up the built-in Zephyr Connect connection in
+      Homebridge to manage account sign-in here.
+    </p>
+    <button type="button" class="zm-button zm-primary" id="use-managed">
+      Use built-in connection
+    </button>
+    <p class="zm-hint">Save and restart your Zephyr bridge to switch the active connection.</p>
+  </section>
+
+  <section class="zm-card" id="setup-card" aria-labelledby="setup-heading" hidden>
+    <h2 id="setup-heading">Connect your hood</h2>
+    <ol class="zm-steps" aria-label="Setup progress">
+      <li id="step-prepare"><span>1</span> Prepare</li>
+      <li id="step-account"><span>2</span> Sign in</li>
+      <li id="step-enable"><span>3</span> Connect</li>
+    </ol>
+    <div id="setup-feedback" class="zm-feedback" role="alert" hidden></div>
+    <div id="prepare-panel" hidden>
+      <h3>Get ready to connect</h3>
+      <p>
+        Homebridge prepares the private connection files on your computer. Allow a few minutes for
+        the first setup.
+      </p>
+      <button type="button" class="zm-button zm-primary" id="prepare">Prepare connection</button>
+    </div>
+    <form id="account-panel" hidden>
+      <h3>Sign in to Zephyr Connect</h3>
+      <p>
+        Use the email and password that work in the <strong>Zephyr Connect app</strong>. The Zephyr
+        Web Store uses a separate account.
+      </p>
+      <div class="zm-two-columns">
+        <label class="zm-field" for="email"
+          >Connect account email
+          <input id="email" type="email" autocomplete="username" maxlength="254" required />
+        </label>
+        <label class="zm-field" for="password"
+          >Connect password
+          <input
+            id="password"
+            type="password"
+            autocomplete="current-password"
+            maxlength="512"
+            required
+          />
+        </label>
+      </div>
+      <button type="submit" class="zm-button zm-primary" id="authorize">Find my hood</button>
+      <p class="zm-hint">
+        Your password is used for this sign-in. Homebridge keeps a renewable account session in
+        private local storage.
+      </p>
+    </form>
+    <form id="choose-panel" hidden>
+      <h3>Confirm your hood</h3>
+      <p>
+        Choose the model and Wi-Fi address ending that match your hood in the Zephyr Connect app.
+      </p>
+      <fieldset id="choices" class="zm-choices">
+        <legend class="zm-sr-only">Hoods on your account</legend>
+      </fieldset>
+      <div class="zm-actions">
+        <button type="submit" class="zm-button zm-primary" id="confirm" disabled>
+          Connect this hood
+        </button>
+        <button type="button" class="zm-button" id="cancel-choice">Cancel</button>
+      </div>
+    </form>
+    <div id="working-panel" hidden>
+      <h3 id="working-heading">Connecting</h3>
+      <div class="zm-working">
+        <span class="zm-spinner" aria-hidden="true"></span>
+        <p id="working-message">Keep this window open.</p>
+      </div>
+      <button type="button" class="zm-button" id="cancel-work">Cancel</button>
+    </div>
+    <div id="success-panel" hidden>
+      <h3>Your account is connected</h3>
+      <p>
+        Save settings, then restart the Zephyr child bridge if prompted. Your hood will appear with
+        read-only status first.
+      </p>
+    </div>
+  </section>
+  <section class="zm-card" id="account-card" hidden>
+    <h2>Account connection</h2>
+    <p>Your renewable session is saved privately on the Homebridge host.</p>
+    <div class="zm-account-actions">
+      <button type="button" class="zm-button" id="reconnect">Reconnect account</button>
+      <button type="button" class="zm-button zm-danger" id="sign-out">Sign out</button>
+    </div>
+    <div class="zm-confirmation" id="sign-out-panel" hidden>
+      <p>
+        Sign out of this plugin and remove its saved session. Your hood and Zephyr Connect app
+        remain paired.
+      </p>
+      <div class="zm-actions">
+        <button type="button" class="zm-button zm-danger" id="confirm-sign-out">
+          Sign out of plugin</button
+        ><button type="button" class="zm-button" id="cancel-sign-out">Cancel</button>
+      </div>
+    </div>
+  </section>
+  <section class="zm-card" id="reading-card" hidden>
+    <div class="zm-card-heading">
+      <div>
+        <h2>Latest hood reading</h2>
+        <p class="zm-hint" id="reading-model"></p>
+      </div>
+      <span class="zm-time" id="reading-time"></span>
+    </div>
+    <div class="zm-reading-grid">
+      <div class="zm-reading"><span>Fan</span><strong id="reading-fan">—</strong></div>
+      <div class="zm-reading"><span>Light</span><strong id="reading-light">—</strong></div>
+      <div class="zm-reading"><span>Grease filter</span><strong id="reading-filter">—</strong></div>
+    </div>
+  </section>
+  <section class="zm-card zm-attention" id="uncertain-card" hidden>
+    <h2>Check your hood</h2>
+    <p>
+      A previous command may have reached the hood. Look at the hood or its Connect app before
+      resuming controls.
+    </p>
+    <p id="pending-operation" class="zm-hint"></p>
+    <label class="zm-check"
+      ><input id="checked-hood" type="checkbox" /> I checked the hood's actual state.</label
+    >
+    <button type="button" class="zm-button zm-primary" id="acknowledge" disabled>
+      Get fresh reading and resume
+    </button>
+  </section>
+  <section class="zm-card" id="settings-card" hidden>
+    <h2>Apple Home settings</h2>
+    <label class="zm-field" for="hood-name"
+      >Accessory name<input id="hood-name" type="text" maxlength="64" required
+    /></label>
+    <label class="zm-switch-row"
+      ><span
+        ><strong>Show hood in Apple Home</strong
+        ><small>Fan, light and supported filter readings.</small></span
+      ><input id="enabled" type="checkbox" role="switch"
+    /></label>
+    <label class="zm-switch-row"
+      ><span
+        ><strong>Allow manual controls</strong
+        ><small>Permit explicit fan, light and timer commands. Off by default.</small></span
+      ><input id="allow-control" type="checkbox" role="switch"
+    /></label>
+    <div class="zm-footer">
+      <p class="zm-hint">Restart the Zephyr bridge when Homebridge prompts you.</p>
+      <button type="button" class="zm-button zm-primary" id="save">Save settings</button>
+      <p id="save-feedback" role="status" class="zm-hint"></p>
+    </div>
+  </section>
+  <footer>O’Leary Good · Independent Zephyr Connect plugin</footer>
+</div>
+<script src="ui.js"></script>

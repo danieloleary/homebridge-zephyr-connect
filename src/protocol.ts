@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { dirname, isAbsolute } from 'node:path';
@@ -5,7 +6,8 @@ import { z } from 'zod';
 
 export const MAX_AGE_MS = 150_000;
 const MAX_RESPONSE_BYTES = 16_384;
-const REQUEST_TIMEOUT_MS = 100_000;
+const READ_TIMEOUT_MS = 30_000;
+const WRITE_TIMEOUT_MS = 8_000;
 
 const level = z.int().nonnegative().nullable();
 const positive = z.int().positive().nullable();
@@ -52,13 +54,28 @@ export const resultSchema = z.strictObject({
   confirmed: z.boolean(),
   snapshot: snapshotSchema.nullable(),
   error: z.string().nullable(),
+  pending: z
+    .strictObject({
+      id: z.string().regex(/^[0-9a-f]{32}$/),
+      operation: z.enum(['fan', 'light', 'delay', 'unknown']),
+      value: level,
+      confirmed: z.boolean(),
+    })
+    .nullable()
+    .optional(),
 });
 
 export type Snapshot = z.infer<typeof snapshotSchema>;
 export type Result = z.infer<typeof resultSchema>;
 export type WriteOperation = 'fan' | 'light' | 'delay';
 export type Request =
-  { op: 'status' | 'read' } | { op: WriteOperation; value: number; confirm: true };
+  | { op: 'status' | 'read' | 'recovery_status' }
+  | { op: WriteOperation; value: number; confirm: true }
+  | { op: 'acknowledge'; id: string; checked: true };
+type WireRequest =
+  | Request
+  | { op: 'receipt'; id: string }
+  | { op: WriteOperation; value: number; confirm: true; id: string };
 
 export function freshOnline(snapshot: Snapshot): boolean {
   const age = Date.now() - Date.parse(snapshot.observed_at);
@@ -81,17 +98,56 @@ async function requirePrivateSocket(socketPath: string): Promise<void> {
   }
 }
 
-/** A single connection and one request. Lost write replies must never be replayed here. */
+export function confirms(
+  snapshot: Snapshot | null,
+  operation: WriteOperation,
+  value: number,
+): boolean {
+  if (!snapshot || !freshOnline(snapshot)) return false;
+  if (operation === 'fan') return snapshot.state.fan_speed === value;
+  if (operation === 'light') return snapshot.state.light_level === value;
+  const remaining = snapshot.state.delay_remaining_s;
+  return (
+    snapshot.state.delay_set_s === value &&
+    remaining !== null &&
+    (value === 0 ? remaining === 0 : remaining > 0 && remaining <= value)
+  );
+}
+
+/** A single write, followed only by a correlated receipt for a confirmed outcome. */
 export async function rpc(socketPath: string, request: Request): Promise<Result> {
+  const isWrite = 'value' in request;
+  const deadline = performance.now() + (isWrite ? WRITE_TIMEOUT_MS : READ_TIMEOUT_MS);
+  if (!isWrite) return exchange(socketPath, request, deadline);
+  const id = randomUUID().replaceAll('-', '');
+  const result = await exchange(socketPath, { ...request, id }, deadline);
+  if (result.confirmed && !confirms(result.snapshot, request.op, request.value)) {
+    throw new Error('Zephyr response did not confirm the requested setting');
+  }
+  if (result.confirmed && result.outcome === 'confirmed' && result.needs_read) {
+    const receipt = await exchange(socketPath, { op: 'receipt', id }, deadline);
+    if (!receipt.ok || receipt.needs_read) throw new Error('Zephyr command receipt unavailable');
+    result.needs_read = false;
+  }
+  return result;
+}
+
+async function exchange(
+  socketPath: string,
+  request: WireRequest,
+  deadline: number,
+): Promise<Result> {
   await requirePrivateSocket(socketPath);
+  const remaining = deadline - performance.now();
+  if (remaining <= 0) throw new Error('Zephyr worker timeout');
   return new Promise<Result>((resolve, reject) => {
     const client = createConnection(socketPath);
     let buffer = Buffer.alloc(0);
-    const deadline = setTimeout(
-      () => client.destroy(new Error('Zephyr worker timeout')),
-      REQUEST_TIMEOUT_MS,
-    );
-    client.once('connect', () => client.write(`${JSON.stringify(request)}\n`));
+    const timer = setTimeout(() => client.destroy(new Error('Zephyr worker timeout')), remaining);
+    client.once('connect', () => {
+      if (performance.now() >= deadline) client.destroy(new Error('Zephyr worker timeout'));
+      else client.write(`${JSON.stringify(request)}\n`);
+    });
     client.on('data', (chunk: Buffer) => {
       buffer = Buffer.concat([buffer, chunk]);
       if (buffer.length > MAX_RESPONSE_BYTES) {
@@ -102,6 +158,7 @@ export async function rpc(socketPath: string, request: Request): Promise<Result>
       if (end < 0) return;
       try {
         const data: unknown = JSON.parse(buffer.subarray(0, end).toString('utf8'));
+        if (performance.now() >= deadline) throw new Error('Zephyr worker timeout');
         resolve(resultSchema.parse(data));
         client.destroy();
       } catch {
@@ -111,7 +168,7 @@ export async function rpc(socketPath: string, request: Request): Promise<Result>
     client.once('error', reject);
     client.once('end', () => reject(new Error('Zephyr worker closed without a response')));
     client.once('close', () => {
-      clearTimeout(deadline);
+      clearTimeout(timer);
       reject(new Error('Zephyr worker disconnected'));
     });
   });

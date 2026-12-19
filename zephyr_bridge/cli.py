@@ -1,4 +1,4 @@
-"""Commissioning commands and explicit one-shot terminal controls."""
+"""Local service and explicit maintenance clients; account setup is in Homebridge."""
 
 import argparse
 import asyncio
@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 from .protocol import request
-from .runtime import DEFAULT_RUNTIME, Refused, runtime_lock
+from .runtime import DEFAULT_RUNTIME, Refused
 
 
 def runtime_argument(parser: argparse.ArgumentParser) -> None:
@@ -24,12 +24,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Zephyr Connect range hood local service")
     runtime_argument(parser)
     commands = parser.add_subparsers(dest="operation", required=True)
-    auth = commands.add_parser("authorize", help="Authorize your existing Zephyr Connect account")
-    auth.add_argument("--model", help="Exact account-reported model (optional)")
     serve = commands.add_parser("serve", help="Start the single-hood worker")
     serve.add_argument(
         "--allow-control", action="store_true", help="Permit explicit hardware commands"
     )
+    serve.add_argument("--managed-parent", type=int, help=argparse.SUPPRESS)
+    serve.add_argument("--managed-control-revision", help=argparse.SUPPRESS)
     commands.add_parser("status", help="Read cached status and availability from the worker")
     commands.add_parser("read", help="Fetch fresh cloud state through the worker")
     dashboard = commands.add_parser("dashboard", help="Open a local read-only status panel")
@@ -50,27 +50,19 @@ def main() -> int:
     args = parser.parse_args()
     runtime = args.runtime_dir.expanduser().absolute()
     try:
-        if args.operation in ("authorize", "serve"):
-            # Upstream exception details may contain account or AWS identifiers. The CLI emits safe messages.
+        if args.operation == "serve":
+            # Never emit upstream exception bodies or library tracebacks.
             logging.disable(logging.CRITICAL)
             from .runtime import read_session
-            from .vendor import TERMINAL_ERRORS, authorize
-            from .worker import serve as run_worker
+            from .worker import run as run_worker
 
-            try:
-                if args.operation == "serve":
-                    read_session(
-                        runtime
-                    )  # Missing authorization fails before cloud or socket setup.
-                with runtime_lock(runtime):
-                    if args.operation == "authorize":
-                        asyncio.run(authorize(runtime, args.model))
-                    else:
-                        asyncio.run(run_worker(runtime, allow_control=args.allow_control))
-            except TERMINAL_ERRORS:
-                raise Refused(
-                    "Cloud authorization or TLS policy failed. Verify your account locally."
-                ) from None
+            if args.managed_parent is None:
+                read_session(runtime)  # An unconfigured advanced worker creates no runtime.
+            asyncio.run(
+                run_worker(
+                    runtime, allow_control=args.allow_control, managed_parent=args.managed_parent
+                )
+            )
         elif args.operation == "dashboard":
             from .dashboard import run_dashboard
 

@@ -13,6 +13,7 @@ from zephyr_bridge.runtime import (
     Session,
     atomic_json,
     pending_exists,
+    read_pending,
     read_session,
     runtime_lock,
 )
@@ -90,7 +91,7 @@ def test_worker_without_session_exits_without_socket_or_directory(tmp_path):
         timeout=10,
     )
     assert result.returncode == 1
-    assert "Authorize" in result.stderr
+    assert "Homebridge plugin settings" in result.stderr
     assert not root.exists()
 
 
@@ -119,10 +120,17 @@ async def test_confirmed_write_and_already_set_delay_are_single_dispatch(hood, s
         result = await service.set(op, value)
         assert result.outcome == "confirmed" and result.written and result.confirmed
         assert hood.polls >= polls_before + 2
+        pending = read_pending(runtime)
+        assert pending and pending.confirmed
+        assert (
+            await service.recover(pending.id, receipt=True, requester_connected=lambda: True)
+        ).ok
         assert not pending_exists(runtime)
         unchanged = await service.set(op, value)
         assert unchanged.outcome == "unchanged" and not unchanged.written
     assert (await service.set("delay", 0)).confirmed
+    pending = read_pending(runtime)
+    assert (await service.recover(pending.id, receipt=True, requester_connected=lambda: True)).ok
     assert hood.writes == [("fan", 3), ("light", 2), ("delay", 300), ("delay", 0)]
 
 
@@ -152,6 +160,9 @@ async def test_uncertainty_survives_poll_and_restart_until_fresh_explicit_read(
     assert restarted.needs_read
     hood.raw["isOnline"] = 1
     fresh = await restarted.read()
+    assert fresh.available and fresh.needs_read
+    pending = read_pending(runtime)
+    fresh = await restarted.recover(pending.id, receipt=False, requester_connected=lambda: True)
     assert fresh.available and not fresh.needs_read
     assert hood.starts == 1 and hood.connected
     assert hood.writes == [("delay", 300)]
@@ -189,3 +200,50 @@ async def test_stale_observation_and_private_state_file(hood, service, runtime):
     assert not service.result("status").available
     service.latest.observed_at = datetime.now(UTC) + timedelta(seconds=60)
     assert not service.result("status").available
+
+
+async def test_recovery_requires_exact_pending_generation_and_affected_field(
+    hood, service, runtime
+):
+    hood.apply = False
+    assert (await service.set("fan", 4)).outcome == "uncertain"
+    first = read_pending(runtime)
+    hood.raw.pop("fan")
+    assert not (await service.recover(first.id, receipt=False, requester_connected=lambda: True)).ok
+    assert pending_exists(runtime)
+    hood.raw["fan"] = 2
+    assert (await service.recover(first.id, receipt=False, requester_connected=lambda: True)).ok
+    await service.set("light", 3)
+    second = read_pending(runtime)
+    assert second.id != first.id
+    assert not (await service.recover(first.id, receipt=False, requester_connected=lambda: True)).ok
+    assert read_pending(runtime) == second
+
+
+async def test_slow_pre_read_never_dispatches_after_deadline(hood, service, monkeypatch):
+    from zephyr_bridge import service as service_module
+
+    original = hood.async_poll
+
+    async def slow():
+        await asyncio.sleep(0.08)
+        return await original()
+
+    monkeypatch.setattr(hood, "async_poll", slow)
+    monkeypatch.setattr(service_module, "COMMAND_SECONDS", 0.04)
+    monkeypatch.setattr(service_module, "MIN_DISPATCH_SECONDS", 0.01)
+    assert (await service.set("fan", 4)).outcome == "refused"
+    assert hood.writes == []
+    assert not service.needs_read
+
+
+async def test_confirmed_but_unreceived_reply_preserves_durable_barrier(hood, service, runtime):
+    result = await service.set("fan", 4)
+    assert result.confirmed and result.needs_read
+    pending = read_pending(runtime)
+    restarted = HoodService(hood, runtime, allow_control=True)
+    assert (await restarted.read()).needs_read
+    assert (await restarted.set("light", 2)).outcome == "refused"
+    assert (await restarted.recover(pending.id, receipt=True, requester_connected=lambda: True)).ok
+    assert not pending_exists(runtime)
+    assert hood.writes == [("fan", 4)]

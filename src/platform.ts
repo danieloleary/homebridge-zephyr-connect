@@ -12,7 +12,8 @@ import type {
   WithUUID,
 } from 'homebridge';
 import { discrete, percent } from './levels.js';
-import { freshOnline, rpc } from './protocol.js';
+import { ManagedWorker, managedRuntime, socketFor } from './managed.js';
+import { confirms, freshOnline, rpc } from './protocol.js';
 import type { Result, Snapshot, WriteOperation } from './protocol.js';
 
 export const PLUGIN = 'homebridge-zephyr-connect';
@@ -29,8 +30,10 @@ export class ZephyrPlatform implements DynamicPlatformPlugin {
   private readonly C;
   private readonly uuid: string;
   private readonly enabled: boolean;
+  private readonly controlAllowed: boolean;
   private readonly name: string;
   private readonly socketPath?: string;
+  private readonly managed?: ManagedWorker;
   private readonly bindings = new Map<Characteristic, Getter>();
   private accessory?: PlatformAccessory;
   private snapshot?: Snapshot;
@@ -56,16 +59,40 @@ export class ZephyrPlatform implements DynamicPlatformPlugin {
     this.C = api.hap.Characteristic;
     this.uuid = api.hap.uuid.generate('olearygood:zephyr-connect:single-hood');
     this.enabled = config.enabled === true;
+    this.controlAllowed =
+      typeof config.socketPath === 'string' && !!config.socketPath
+        ? config.allowControl !== false
+        : config.allowControl === true;
     this.name = typeof config.name === 'string' && config.name.trim() ? config.name : 'Range hood';
     const socketPath: unknown = config.socketPath;
-    if (typeof socketPath === 'string' && isAbsolute(socketPath)) this.socketPath = socketPath;
+    if (typeof socketPath === 'string' && socketPath) {
+      if (isAbsolute(socketPath)) this.socketPath = socketPath;
+    } else {
+      try {
+        const runtime = managedRuntime(api.user.storagePath());
+        this.socketPath = socketFor(runtime);
+        this.managed = new ManagedWorker(
+          runtime,
+          config.allowControl === true,
+          typeof config.controlRevision === 'string' ? config.controlRevision : undefined,
+          (code) => {
+            this.log.info(
+              `Zephyr connection: ${code}. Open plugin settings to manage the account.`,
+            );
+          },
+        );
+      } catch {
+        this.log.warn('Zephyr cannot access its private connection storage. Open plugin settings.');
+      }
+    }
 
     api.on('didFinishLaunching', () => {
       if (!this.enabled) return;
       if (!this.socketPath) {
-        this.log.warn('Zephyr Connect requires the private absolute worker socket path.');
+        this.log.warn('Zephyr connection needs attention. Open plugin settings.');
         return;
       }
+      this.managed?.start();
       void this.refresh();
       this.timer = setInterval(() => void this.refresh(), POLL_INTERVAL_MS);
       this.timer.unref();
@@ -73,6 +100,7 @@ export class ZephyrPlatform implements DynamicPlatformPlugin {
     api.on('shutdown', () => {
       this.stopped = true;
       clearInterval(this.timer);
+      this.managed?.stop();
     });
   }
 
@@ -103,11 +131,11 @@ export class ZephyrPlatform implements DynamicPlatformPlugin {
 
   private accept(result: Result): void {
     const wasBlocked = this.needsRead;
-    this.controlEnabled = result.control_enabled;
+    this.controlEnabled = this.controlAllowed && result.control_enabled;
     this.needsRead = result.needs_read;
     if (this.needsRead && !wasBlocked) {
       this.log.warn(
-        'Zephyr needs an explicit fresh read after an uncertain command. Run zephyr read.',
+        'Zephyr needs an explicit fresh read after an uncertain command. Open Zephyr plugin settings to review the hood.',
       );
     }
     const snapshot = result.snapshot;
@@ -182,10 +210,16 @@ export class ZephyrPlatform implements DynamicPlatformPlugin {
     let result: Result | undefined;
     try {
       result = await rpc(this.socketPath, { op: operation, value, confirm: true });
-      if (!result.confirmed || (result.outcome !== 'confirmed' && result.outcome !== 'unchanged')) {
+      if (
+        !result.confirmed ||
+        !confirms(result.snapshot, operation, value) ||
+        (result.outcome !== 'confirmed' && result.outcome !== 'unchanged')
+      ) {
         this.needsRead ||= result.needs_read || result.outcome === 'uncertain';
         if (this.needsRead)
-          this.log.warn('Zephyr command outcome needs a fresh read. Run zephyr read.');
+          this.log.warn(
+            'Zephyr command outcome needs a fresh read. Open Zephyr plugin settings to review the hood.',
+          );
         throw this.failure();
       }
       if (!this.stopped) this.accept(result);

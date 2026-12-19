@@ -1,0 +1,22 @@
+{
+  "source": "ui-test/settings.spec.ts",
+  "data": "Synthetic fixture responses",
+  "screenshots": {
+    "settings-sign-in.png": {
+      "fixture": "settings-Config-UI-sign-in-and-recovery-900-light/sign-in.png",
+      "sha256": "be3e08784980a68074b1b9deabbbda3d3447f4cb91ad9169e3a07621eab0fea2"
+    },
+    "settings-confirm.png": {
+      "fixture": "settings-Config-UI-sign-in-and-recovery-390-light/choose.png",
+      "sha256": "d7407cb54d85a7d766f5fbaf93779cdba0d87c5b52197a80736477049e0980d2"
+    },
+    "settings-connected.png": {
+      "fixture": "settings-Config-UI-sign-in-and-recovery-375-dark/connected.png",
+      "sha256": "2336901ca8e44dfdc94ec2be5f64fafd44263734cef2ca6b8ab295578a6a33f6"
+    },
+    "settings-rejected.png": {
+      "fixture": "settings-Config-UI-sign-in-and-recovery-390-light/rejected.png",
+      "sha256": "bc7be0587dcd6b7c77aea988a4494ccf3b91169a6be1fd6fd500115451794807"
+    }
+  }
+}

@@ -1,6 +1,6 @@
 {
   "name": "homebridge-zephyr-connect",
-  "version": "0.1.0",
+  "version": "0.2.1",
   "description": "Zephyr Connect range hoods in Homebridge, with a private local control service and MCP tools.",
   "type": "module",
   "main": "dist/index.js",
@@ -17,6 +17,7 @@
   },
   "keywords": [
     "homebridge-plugin",
+    "supports-hap",
     "zephyr",
     "range-hood",
     "homekit",
@@ -29,7 +30,12 @@
   "files": [
     "dist",
     "config.schema.json",
+    "homebridge-ui",
+    "zephyr_bridge/*.py",
+    "zephyr_bridge/requirements.lock",
+    "zephyr_bridge/web",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE",
     "docs",
     "examples"
@@ -37,15 +43,16 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "eslint src test ui-test playwright.config.ts eslint.config.mjs zephyr_bridge/web/panel.js",
-    "format": "prettier --write src test ui-test playwright.config.ts package.json config.schema.json tsconfig.json eslint.config.mjs zephyr_bridge/web *.md docs/*.md examples/*.json .github/**/*.yml .prettierrc.json",
-    "format:check": "prettier --check src test ui-test playwright.config.ts package.json config.schema.json tsconfig.json eslint.config.mjs zephyr_bridge/web *.md docs/*.md examples/*.json .github/**/*.yml .prettierrc.json",
-    "test": "npm run build && node --test test/platform.test.mjs",
+    "lint": "eslint src test ui-test playwright.config.ts eslint.config.mjs zephyr_bridge/web/panel.js homebridge-ui scripts/check-packed-setup.mjs",
+    "format": "prettier --write src test ui-test playwright.config.ts package.json config.schema.json tsconfig.json eslint.config.mjs zephyr_bridge/web *.md docs/*.md examples/*.json .github/**/*.yml .prettierrc.json homebridge-ui scripts/check-packed-setup.mjs",
+    "format:check": "prettier --check src test ui-test playwright.config.ts package.json config.schema.json tsconfig.json eslint.config.mjs zephyr_bridge/web *.md docs/*.md examples/*.json .github/**/*.yml .prettierrc.json homebridge-ui scripts/check-packed-setup.mjs",
+    "test": "npm run build && node --test test/platform.test.mjs test/settings.test.mjs",
     "test:ui": "playwright test",
     "prepack": "npm run build",
     "test:integration": "node --test test/integration.test.mjs"
   },
   "dependencies": {
+    "@homebridge/plugin-ui-utils": "2.3.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -58,5 +65,9 @@
     "prettier": "3.10.3",
     "typescript": "6.0.3",
     "typescript-eslint": "8.76.0"
-  }
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ]
 }

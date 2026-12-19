@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "olearygood-zephyr-bridge"
-version = "0.1.0"
+version = "0.2.1"
 description = "Private local worker and MCP server for Zephyr Connect range hoods"
 readme = "README.md"
 requires-python = ">=3.12,<3.15"

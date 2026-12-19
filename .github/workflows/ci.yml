@@ -61,12 +61,16 @@ jobs:
           uv build --out-dir "$RUNNER_TEMP/zephyr-dist"
           npm pack --pack-destination "$RUNNER_TEMP/zephyr-dist" --json > "$RUNNER_TEMP/npm-pack.json"
           .venv/bin/python scripts/check-packages.py "$RUNNER_TEMP/zephyr-dist"
+          uv export --locked --no-dev --no-emit-project --no-header --no-annotate --output-file "$RUNNER_TEMP/requirements.lock"
+          cmp zephyr_bridge/requirements.lock "$RUNNER_TEMP/requirements.lock"
+      - name: Prepare installed package through settings IPC
+        run: PATH="$PWD/.venv/bin:$PATH" node scripts/check-packed-setup.mjs "$RUNNER_TEMP/zephyr-dist/"homebridge-zephyr-connect-*.tgz
       - name: Verify CLI entry points
         run: |
           uv run --locked zephyr --help
           uv run --locked zephyr-mcp --help
   responsive-panel:
-    name: Responsive status panel
+    name: Responsive panel and plugin settings
     # The pinned Playwright browser supports Ubuntu 24.04.
     runs-on: ubuntu-24.04
     timeout-minutes: 10

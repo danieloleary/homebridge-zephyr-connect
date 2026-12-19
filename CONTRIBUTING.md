@@ -29,7 +29,7 @@ The Node tests use the Homebridge development dependency's actual HAP accessory
 and characteristic classes. The integration fixture connects the adapter to the
 Python worker over a disposable Unix socket. No test needs your actual account.
 
-To check the read-only panel, install the headless Chromium build for the pinned
+To check the read-only panel and Homebridge settings, install the headless Chromium build for the pinned
 Playwright version and run the screenshot harness.
 
 ```sh
@@ -39,7 +39,7 @@ npm run test:ui
 
 The harness exercises fresh, uncertain, and unavailable readings with refresh
 and recovery across phone, tablet, desktop, wide, landscape, and responsive
-breakpoint viewports. All screenshots land in `test-results/`. CI uploads them
+breakpoint viewports, plus the settings sign-in, error, confirmation and sign-out journeys. All screenshots land in `test-results/`. CI uploads them
 as an artifact. README images contain only synthetic readings.
 
 ## Pull requests

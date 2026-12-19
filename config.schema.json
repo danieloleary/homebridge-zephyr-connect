@@ -2,7 +2,7 @@
   "pluginAlias": "ZephyrConnect",
   "pluginType": "platform",
   "singular": true,
-  "headerDisplay": "Connect to the private Zephyr worker after authorizing your Zephyr Connect account. See the commissioning guide in the README.",
+  "headerDisplay": "Sign in to your Zephyr Connect account and choose your hood.",
   "schema": {
     "type": "object",
     "properties": {
@@ -13,16 +13,25 @@
         "required": true
       },
       "enabled": {
-        "title": "Enable Zephyr accessory",
+        "title": "Show hood in Apple Home",
         "type": "boolean",
         "default": false
       },
       "socketPath": {
-        "title": "Worker socket (absolute path)",
+        "title": "Existing private worker socket (optional)",
         "type": "string",
-        "description": "Use the socket printed by the worker. Homebridge and the worker must run as the same OS user.",
-        "required": true
+        "description": "Existing advanced integrations only. New installations use the built-in connection."
+      },
+      "allowControl": {
+        "title": "Allow explicit fan, light and timer commands",
+        "type": "boolean",
+        "default": false
+      },
+      "controlRevision": {
+        "type": "string",
+        "description": "Local authorization generation set by plugin settings."
       }
     }
-  }
+  },
+  "customUi": true
 }

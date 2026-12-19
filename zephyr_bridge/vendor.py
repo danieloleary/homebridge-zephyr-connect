@@ -1,20 +1,24 @@
 """Narrow, pinned pyzephyrconnect adapter. Only the worker uses the cloud."""
 
-import asyncio
-import getpass
 import re
-import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Never, Protocol, override
+from uuid import uuid4
 
 import aiohttp
 from pydantic import ValidationError
 from pyzephyrconnect import HoodCapabilities, ZephyrClient, ZephyrTokens
 from pyzephyrconnect import HoodState as VendorState
 from pyzephyrconnect.auth import CredentialsAuth
-from pyzephyrconnect.exceptions import ZephyrAuthError, ZephyrCertificateError, ZephyrPolicyError
+from pyzephyrconnect.exceptions import (
+    ZephyrAuthError,
+    ZephyrCertificateError,
+    ZephyrError,
+    ZephyrPolicyError,
+    ZephyrTransportError,
+)
 
 from .models import Capabilities, HoodState, Snapshot
 from .runtime import Binding, Refused, Session, atomic_json, read_session
@@ -40,6 +44,7 @@ class HoodDevice(Protocol):
     async def async_set_delay_timer(self, value: int) -> None: ...
     async def async_start(self) -> None: ...
     async def async_stop(self) -> None: ...
+    def add_listener(self, listener: Callable[[object], None]) -> Callable[[], None]: ...
 
 
 class RefreshOnlyAuth(CredentialsAuth):
@@ -60,6 +65,14 @@ class RefreshOnlyAuth(CredentialsAuth):
             client_id_suffix=CLIENT_SUFFIX,
         )
 
+    @staticmethod
+    @override
+    def _classify(err: Exception) -> ZephyrError:
+        # The pinned client's _acquire classifies a terminal refresh refusal again.
+        if isinstance(err, ZephyrAuthError):
+            return err
+        return CredentialsAuth._classify(err)
+
     @override
     def _srp_login(self) -> Never:
         # This protected boundary is verified against pyzephyrconnect 0.3.0.
@@ -67,6 +80,8 @@ class RefreshOnlyAuth(CredentialsAuth):
 
 
 def mac_address(value: str) -> str | None:
+    if not isinstance(value, str):
+        return None
     mac = value.strip().lower().replace("-", ":")
     if re.fullmatch(r"[0-9a-f]{12}", mac):
         mac = ":".join(mac[index : index + 2] for index in range(0, 12, 2))
@@ -97,48 +112,94 @@ def select_hood[T: HoodDevice](
         and (previous is None or hood.thing_name == previous.thing_name)
     ]
     if len(matches) != 1:
-        raise Refused("Exactly one account hood must match. Verify its model and Wi-Fi MAC.")
+        raise Refused(
+            "The saved hood is missing from the account."
+            if previous
+            else "No unique hood matched the account.",
+            "identity_changed" if previous else "no_hood",
+        )
     binding = binding_for(matches[0])
     if previous is not None and binding != previous:
-        raise Refused("The hood identity differs from the saved account binding.")
+        raise Refused(
+            "The hood identity differs from the saved account binding.", "identity_changed"
+        )
     return matches[0]
 
 
-async def authorize(runtime: Path, model: str | None) -> None:
-    if not sys.stdin.isatty():
-        raise Refused("Run authorization in a private interactive terminal.")
-    previous = read_session(runtime).binding if (runtime / "session.json").exists() else None
-    entered_mac = getpass.getpass("Wi-Fi MAC from the hood (blank if unique): ").strip()
-    mac = mac_address(entered_mac) if entered_mac else None
-    if entered_mac and mac is None:
-        raise Refused("Enter a valid Wi-Fi MAC or leave it blank if the hood is unique.")
-    username = getpass.getpass("Zephyr Connect account email: ").strip()
-    password = getpass.getpass("Zephyr Connect password: ")
-    if not username or not password:
-        raise Refused("Authorization canceled.")
+def connection_error(error: Exception, *, signing_in: bool = False) -> str:
+    if isinstance(error, Refused):
+        return error.code
+    if isinstance(error, ZephyrAuthError):
+        if not signing_in:
+            return "authorization_expired"
+        # Compare the pinned client's fixed classification; never forward an
+        # upstream message. Cognito can mask an unknown account as bad credentials.
+        if str(error) == "credentials rejected: UserNotFoundException":
+            return "account_not_found"
+        if str(error) in {
+            "credentials rejected: UserNotConfirmedException",
+            "credentials rejected: PasswordResetRequiredException",
+            "credentials rejected: ForceChangePasswordException",
+            "credentials rejected: SoftwareTokenMFAChallengeException",
+            "credentials rejected: SMSMFAChallengeException",
+            "credentials rejected: MFAChallengeException",
+        }:
+            return "account_action_required"
+        return "wrong_credentials"
+    if isinstance(error, ZephyrPolicyError):
+        return "permission_denied"
+    if isinstance(error, ZephyrCertificateError):
+        return "certificate"
+    if isinstance(
+        error, (ZephyrTransportError, aiohttp.ClientError, TimeoutError, ConnectionError)
+    ):
+        return "network"
+    if isinstance(error, OSError):
+        return "storage_error"
+    return "service_error"
+
+
+async def authorize(
+    runtime: Path,
+    email: str,
+    password: str,
+    choose: Callable[[Sequence[Binding]], Awaitable[Binding]],
+) -> None:
+    """Discover and confirm before replacing any stored session."""
+    path = runtime / "session.json"
+    previous = read_session(runtime).binding if path.exists() or path.is_symlink() else None
     tokens: list[ZephyrTokens] = []
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as session:
         client = ZephyrClient.from_credentials(
-            username,
-            password,
-            session,
-            token_updater=tokens.append,
-            client_id_suffix=CLIENT_SUFFIX,
+            email, password, session, token_updater=tokens.append, client_id_suffix=CLIENT_SUFFIX
         )
         try:
-            hood = select_hood(await client.async_setup(), model, mac, previous)
-            binding = binding_for(hood)
-            print(f"Account-reported model {binding.model}, Wi-Fi MAC {binding.mac}")
-            confirmation = await asyncio.to_thread(input, "Confirm this is your hood (type yes): ")
-            if confirmation.strip().lower() != "yes":
-                raise Refused("Authorization canceled before saving the binding.")
-            if not tokens:
-                raise Refused("The account did not return a renewable session.")
+            hoods = await client.async_setup()
+            candidates: list[Binding] = []
+            for hood in hoods:
+                try:
+                    binding = binding_for(hood)
+                except Refused:
+                    continue
+                if (previous is None or binding == previous) and binding not in candidates:
+                    candidates.append(binding)
+            if not candidates:
+                raise Refused(
+                    "No matching hood was found in the Connect account.",
+                    "identity_changed" if previous else "no_hood",
+                )
+            if len(candidates) > 20:
+                raise Refused("Too many hoods to confirm safely.", "too_many_hoods")
+            binding = await choose(candidates)
+            if binding not in candidates:
+                raise Refused("Hood confirmation is invalid.", "invalid_request")
+            if not tokens or not tokens[-1].refresh_token:
+                raise Refused("Zephyr did not return a renewable session.", "session_invalid")
             saved = Session(binding=binding, tokens=tokens[-1].as_dict())
-            atomic_json(runtime / "session.json", saved.model_dump(mode="json"))
-            print("Hood binding and renewable account session saved privately.")
         finally:
             await client.async_stop()
+        atomic_json(runtime / "authorization.json", {"revision": uuid4().hex})
+        atomic_json(path, saved.model_dump(mode="json"))
 
 
 def nonnegative(value: Any, maximum: int | None = None) -> int | None:

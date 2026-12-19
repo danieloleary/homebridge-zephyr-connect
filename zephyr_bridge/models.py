@@ -5,11 +5,12 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
-ReadOperation = Literal["status", "read"]
+ReadOperation = Literal["status", "read", "recovery_status"]
 WriteOperation = Literal["fan", "light", "delay"]
-Operation = ReadOperation | WriteOperation
+Operation = ReadOperation | WriteOperation | Literal["acknowledge", "receipt"]
 Outcome = Literal["status", "read", "confirmed", "unchanged", "refused", "uncertain"]
 Level = Annotated[int, Field(ge=0)]
+CommandId = Annotated[str, Field(pattern=r"^[0-9a-f]{32}$")]
 Positive = Annotated[int, Field(gt=0)]
 Percentage = Annotated[float, Field(ge=0, le=100, allow_inf_nan=False)]
 ModelName = Annotated[
@@ -57,6 +58,13 @@ class Snapshot(Contract):
         return self.cloud_online is True and 0 <= age <= FRESH_SECONDS
 
 
+class PendingCommand(Contract):
+    id: CommandId
+    operation: Literal["fan", "light", "delay", "unknown"]
+    value: Level | None = None
+    confirmed: bool = False
+
+
 class Result(Contract):
     schema_version: Literal[1] = 1
     ok: bool
@@ -68,3 +76,4 @@ class Result(Contract):
     confirmed: bool = False
     snapshot: Snapshot | None = None
     error: str | None = None
+    pending: PendingCommand | None = None

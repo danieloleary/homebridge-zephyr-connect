@@ -76,6 +76,8 @@ async def test_real_stdio_mcp_tools_use_private_fixture(socket_service, runtime,
         assert {tool.name for tool in capabilities.tools} == {
             "get_hood_status",
             "read_hood",
+            "get_command_recovery",
+            "acknowledge_hood_command",
             "set_fan_speed",
             "set_light_level",
             "set_delay_off",

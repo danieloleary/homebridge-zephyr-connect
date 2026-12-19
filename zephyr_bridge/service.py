@@ -3,20 +3,30 @@
 import asyncio
 from collections.abc import Callable
 from pathlib import Path
+from uuid import uuid4
 
 from pyzephyrconnect.exceptions import ZephyrTransportError
 
-from .models import MAX_DELAY_SECONDS, Outcome, Result, Snapshot, WriteOperation
-from .protocol import MAX_REQUEST_BYTES, ReadRequest, decode_request
-from .runtime import Refused, atomic_json, clear_pending, mark_pending, pending_exists
-from .vendor import TERMINAL_ERRORS, HoodDevice, snapshot_for
+from .models import MAX_DELAY_SECONDS, Outcome, PendingCommand, Result, Snapshot, WriteOperation
+from .protocol import MAX_REQUEST_BYTES, ReadRequest, RecoveryRequest, decode_request
+from .runtime import (
+    Refused,
+    atomic_json,
+    clear_pending,
+    confirm_pending,
+    mark_pending,
+    pending_exists,
+    read_pending,
+)
+from .vendor import TERMINAL_ERRORS, HoodDevice, connection_error, snapshot_for
 
 POLL_SECONDS = 60
 POLL_TIMEOUT_SECONDS = 20
-WRITE_TIMEOUT_SECONDS = 10
+COMMAND_SECONDS = 7
+MIN_DISPATCH_SECONDS = 2
 READBACK_ATTEMPTS = 3
 READBACK_INTERVAL_SECONDS = 1.0
-UNCERTAIN = "Command outcome uncertain. Read current state before making another request."
+UNCERTAIN = "Command outcome uncertain. Review the hood in plugin settings before another request."
 
 
 def matches(snapshot: Snapshot, operation: WriteOperation, value: int) -> bool:
@@ -35,22 +45,30 @@ def matches(snapshot: Snapshot, operation: WriteOperation, value: int) -> bool:
 
 
 class HoodService:
-    def __init__(self, hood: HoodDevice, runtime: Path, *, allow_control: bool = False) -> None:
+    def __init__(
+        self,
+        hood: HoodDevice,
+        runtime: Path,
+        *,
+        allow_control: bool = False,
+        journal: Path | None = None,
+    ) -> None:
         self.hood = hood
         self.runtime = runtime
+        self.journal = journal or runtime
         self.allow_control = allow_control
         self.lock = asyncio.Lock()
         self.wake = asyncio.Event()
         self.stop = asyncio.Event()
         self.latest: Snapshot | None = None
         self.error: str | None = None
-        self.pending = pending_exists(runtime)
-        self.needs_mqtt_start = self.pending
+        self.error_code: str | None = None
+        self.needs_mqtt_start = self.needs_read
         self.connections: set[asyncio.Task[None]] = set()
 
     @property
     def needs_read(self) -> bool:
-        return self.pending or pending_exists(self.runtime)
+        return pending_exists(self.journal)
 
     def result(
         self,
@@ -58,6 +76,7 @@ class HoodService:
         *,
         error: str | None = None,
         written: bool | None = False,
+        include_pending: bool = False,
     ) -> Result:
         available = bool(
             self.latest
@@ -79,6 +98,7 @@ class HoodService:
                 else None
             ),
             error=error if error is not None else self.error,
+            pending=read_pending(self.journal) if include_pending else None,
         )
 
     def on_push(self, _state: object) -> None:
@@ -87,6 +107,7 @@ class HoodService:
             self.wake.set()
 
     def record_error(self, error: Exception) -> None:
+        self.error_code = connection_error(error)
         if isinstance(error, TERMINAL_ERRORS):
             self.error = "Cloud authentication, policy, or certificate check failed."
             self.stop.set()
@@ -104,32 +125,73 @@ class HoodService:
             raise
         self.latest = snapshot
         self.error = None
+        self.error_code = None
         return snapshot
 
-    async def read(self, *, requester_connected: Callable[[], bool] = lambda: True) -> Result:
+    async def read(self) -> Result:
         if self.lock.locked():
-            return self.result(
-                "refused", error="The worker is busy. Request a fresh read again when it is ready."
-            )
+            return self.result("refused", error="The worker is busy. Try again shortly.")
         async with self.lock:
             if self.stop.is_set():
                 return self.result("refused", error="The worker is stopping.")
             try:
-                current = await self.poll_locked()
-                if current.fresh_and_online() and self.needs_read and requester_connected():
-                    self.finish_pending()
-                    if self.needs_mqtt_start:
-                        await self.start_mqtt_if_needed()
-                        if self.hood.connected:
-                            await self.poll_locked()
+                await self.poll_locked()
             except Exception as error:
                 self.record_error(error)
                 return self.result("refused")
             return self.result("read")
 
-    def finish_pending(self) -> None:
-        clear_pending(self.runtime)
-        self.pending = False
+    def affected_field_present(self, current: Snapshot, pending: PendingCommand) -> bool:
+        state, capabilities = current.state, current.capabilities
+        fan = state.fan_speed is not None
+        light = state.light_level is not None
+        delay = state.delay_set_s is not None and state.delay_remaining_s is not None
+        if pending.operation == "fan":
+            return fan
+        if pending.operation == "light":
+            return light
+        if pending.operation == "delay":
+            return delay
+        # A legacy marker lacks its operation. Require all possible fields.
+        return (
+            (fan or capabilities.max_fan_speed is None)
+            and (light or capabilities.max_light_level is None)
+            and delay
+        )
+
+    async def recover(
+        self, command_id: str, *, receipt: bool, requester_connected: Callable[[], bool]
+    ) -> Result:
+        if not self.allow_control or self.lock.locked() or self.stop.is_set():
+            return self.result("refused", error="Control recovery is unavailable or busy.")
+        async with self.lock:
+            pending = read_pending(self.journal)
+            if pending is None or pending.id != command_id:
+                return self.result("refused", error="The pending command changed. Review it again.")
+            if receipt:
+                if not pending.confirmed or not requester_connected():
+                    return self.result(
+                        "refused", error="The earlier command has no confirmed receipt."
+                    )
+            else:
+                try:
+                    current = await self.poll_locked()
+                    if (
+                        not current.fresh_and_online()
+                        or not self.affected_field_present(current, pending)
+                        or not requester_connected()
+                        or self.stop.is_set()
+                    ):
+                        return self.result(
+                            "refused",
+                            error="A fresh reading of the affected hood setting is required.",
+                        )
+                except Exception:
+                    return self.result("refused")
+            clear_pending(self.journal)
+            if not receipt and self.needs_mqtt_start:
+                await self.start_mqtt_if_needed()
+            return self.result("read")
 
     def validate_setting(self, current: Snapshot, operation: WriteOperation, value: int) -> None:
         if not current.fresh_and_online():
@@ -150,15 +212,13 @@ class HoodService:
         operation: WriteOperation,
         value: int,
         *,
+        command_id: str | None = None,
         requester_connected: Callable[[], bool] = lambda: True,
     ) -> Result:
         if not self.allow_control:
-            return self.result(
-                "refused", error="Control is disabled. Start the worker with --allow-control."
-            )
+            return self.result("refused", error="Manual controls are disabled in Zephyr settings.")
         if type(value) is not int or value < 0 or operation not in ("fan", "light", "delay"):
             return self.result("refused", error="Use a supported nonnegative integer setting.")
-        # A slow read or command must never turn into a queue of eventual hardware writes.
         if self.lock.locked():
             return self.result(
                 "refused", error="The worker is busy. Read state before another request."
@@ -168,69 +228,88 @@ class HoodService:
                 return self.result("refused", error="The worker is stopping.")
             if self.needs_read:
                 return self.result(
-                    "refused", error="An earlier command needs an explicit fresh read first."
+                    "refused", error="An earlier command needs explicit recovery first."
                 )
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + COMMAND_SECONDS
+            invoked = False
+            written: bool | None = None
             try:
-                current = await self.poll_locked()
-                self.validate_setting(current, operation, value)
-                if matches(current, operation, value):
-                    return self.result("unchanged")
-                if not self.hood.connected:
-                    raise Refused("The hood's MQTT control channel is unavailable.")
-                if self.stop.is_set() or not requester_connected():
-                    raise Refused("The command requester disconnected or the worker is stopping.")
-                # Persist the barrier before invoking the vendor. Polling never clears it.
-                self.pending = True
-                mark_pending(self.runtime)
-            except Refused as error:
-                return self.result("refused", error=str(error))
-            except Exception as error:
-                self.record_error(error)
-                return self.result("refused")
-
-            setter = {
-                "fan": self.hood.async_set_fan,
-                "light": self.hood.async_set_light,
-                "delay": self.hood.async_set_delay_timer,
-            }[operation]
-            try:
-                try:
-                    async with asyncio.timeout(WRITE_TIMEOUT_SECONDS):
-                        await setter(value)
-                except Exception as error:
-                    self.record_error(error)
-                    await self.retire_control_channel()
-                    return self.result("uncertain", error=UNCERTAIN, written=None)
-
-                for _ in range(READBACK_ATTEMPTS):
-                    await asyncio.sleep(READBACK_INTERVAL_SECONDS)
-                    try:
+                async with asyncio.timeout_at(deadline):
+                    current = await self.poll_locked()
+                    self.validate_setting(current, operation, value)
+                    if matches(current, operation, value):
+                        return self.result("unchanged")
+                    if not self.hood.connected:
+                        raise Refused("The hood's MQTT control channel is unavailable.")
+                    if (
+                        self.stop.is_set()
+                        or not requester_connected()
+                        or deadline - loop.time() < MIN_DISPATCH_SECONDS
+                    ):
+                        raise Refused(
+                            "The command requester disconnected or the deadline is too close."
+                        )
+                    pending = mark_pending(
+                        self.journal, operation, value, command_id or uuid4().hex
+                    )
+                    # Syncing the private marker may itself consume the remaining time.
+                    await asyncio.sleep(0)
+                    if (
+                        self.stop.is_set()
+                        or not requester_connected()
+                        or deadline - loop.time() < MIN_DISPATCH_SECONDS
+                    ):
+                        clear_pending(self.journal)
+                        raise Refused("The command deadline expired before dispatch.")
+                    setter = {
+                        "fan": self.hood.async_set_fan,
+                        "light": self.hood.async_set_light,
+                        "delay": self.hood.async_set_delay_timer,
+                    }[operation]
+                    invoked = True
+                    await setter(value)
+                    written = True
+                    for _ in range(READBACK_ATTEMPTS):
+                        await asyncio.sleep(READBACK_INTERVAL_SECONDS)
                         current = await self.poll_locked()
                         if matches(current, operation, value):
-                            self.finish_pending()
+                            # Even a successful write stays interlocked until the
+                            # requesting client receives the matching outcome.
+                            confirm_pending(self.journal, pending)
                             return self.result("confirmed", written=True)
-                    except Exception as error:
-                        self.record_error(error)
-                        break
-                await self.retire_control_channel()
-                return self.result("uncertain", error=UNCERTAIN, written=True)
             except asyncio.CancelledError:
-                # A canceled caller leaves its durable barrier and retires the current MQTT session.
-                await self.retire_control_channel()
+                if invoked:
+                    await self.retire_control_channel()
                 raise
+            except Exception as error:
+                if not invoked:
+                    if isinstance(error, Refused):
+                        return self.result("refused", error=str(error))
+                    self.record_error(error)
+                    return self.result("refused")
+                self.record_error(error)
+            await self.retire_control_channel()
+            return self.result("uncertain", error=UNCERTAIN, written=written)
 
     async def retire_control_channel(self) -> None:
         # The pinned library discards its paho client and pending writes in async_stop.
         # Keeping that client after uncertainty could allow an automatic reconnect to deliver a queue.
         self.needs_mqtt_start = True
         try:
-            await self.hood.async_stop()
+            async with asyncio.timeout(0.8):
+                await self.hood.async_stop()
         except Exception:
             self.error = "Unable to retire the uncertain MQTT session. Stop and restart the worker."
             self.stop.set()
 
     async def start_mqtt_if_needed(self) -> None:
-        if self.needs_mqtt_start and not self.needs_read and not self.stop.is_set():
+        if (
+            self.allow_control
+            and self.needs_mqtt_start
+            and not self.needs_read
+            and not self.stop.is_set()
+        ):
             try:
                 await self.hood.async_start()
                 self.needs_mqtt_start = False
@@ -262,20 +341,29 @@ class HoodService:
             try:
                 async with asyncio.timeout(3):
                     command = decode_request(await reader.readline())
+
+                def connected() -> bool:
+                    return not reader.at_eof() and not writer.is_closing()
+
                 if isinstance(command, ReadRequest):
-                    if command.op == "status":
-                        result = self.result("status")
-                    else:
-                        result = await self.read(
-                            requester_connected=lambda: (
-                                not reader.at_eof() and not writer.is_closing()
-                            )
+                    if command.op in ("status", "recovery_status"):
+                        result = self.result(
+                            "status", include_pending=command.op == "recovery_status"
                         )
+                    else:
+                        result = await self.read()
+                elif isinstance(command, RecoveryRequest):
+                    result = await self.recover(
+                        command.command_id,
+                        receipt=command.op == "receipt",
+                        requester_connected=connected,
+                    )
                 else:
                     result = await self.set(
                         command.op,
                         command.value,
-                        requester_connected=lambda: not reader.at_eof() and not writer.is_closing(),
+                        command_id=command.command_id,
+                        requester_connected=connected,
                     )
             except Refused as error:
                 result = self.result("refused", error=str(error))
@@ -284,7 +372,9 @@ class HoodService:
                     "refused",
                     error=f"Invalid or oversized request (limit {MAX_REQUEST_BYTES} bytes).",
                 )
-            writer.write(result.model_dump_json().encode() + b"\n")
+            # The original status/read reply shape is preserved for older clients.
+            exclude = {"pending"} if result.pending is None else set()
+            writer.write(result.model_dump_json(exclude=exclude).encode() + b"\n")
             async with asyncio.timeout(3):
                 await writer.drain()
         except (OSError, TimeoutError):
@@ -300,7 +390,7 @@ class HoodService:
 
     async def drain_connections(self) -> None:
         if self.connections:
-            _, pending = await asyncio.wait(self.connections, timeout=100)
+            _, pending = await asyncio.wait(self.connections, timeout=8)
             for task in pending:
                 task.cancel()
             await asyncio.gather(*pending, return_exceptions=True)

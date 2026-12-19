@@ -19,12 +19,12 @@ export default defineConfig(
     languageOptions: { globals: globals.node },
   },
   {
-    files: ['test/**/*.mjs', 'eslint.config.mjs'],
+    files: ['test/**/*.mjs', 'eslint.config.mjs', 'homebridge-ui/*.js', 'scripts/*.mjs'],
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.node },
   },
   {
-    files: ['zephyr_bridge/web/**/*.js'],
+    files: ['zephyr_bridge/web/**/*.js', 'homebridge-ui/public/**/*.js'],
     extends: [js.configs.recommended],
     languageOptions: { globals: globals.browser },
   },

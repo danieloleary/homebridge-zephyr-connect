@@ -1,24 +1,27 @@
 """Private on-disk state, single worker ownership, and crash-safe writes."""
 
-import fcntl
+import hashlib
 import json
 import os
-import stat
-import tempfile
+import pwd
+import re
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
+from uuid import uuid4
 
 from pydantic import Field, ValidationError
 
-from .models import Contract, ModelName
+from .models import Contract, ModelName, PendingCommand, WriteOperation
+from .private_files import Refused as Refused
+from .private_files import atomic_json as atomic_json
+from .private_files import check_private as check_private
+from .private_files import private_directory, sync_directory
+from .private_files import runtime_lock as runtime_lock
 
 DEFAULT_RUNTIME = Path.home() / ".zephyr-connect"
-
-
-class Refused(Exception):
-    """A locally rejected request with a public-safe explanation."""
 
 
 class Binding(Contract):
@@ -29,39 +32,8 @@ class Binding(Contract):
 
 class Session(Contract):
     schema_version: Literal[1] = 1
-    binding: Binding
-    tokens: dict[str, str | float]
-
-
-def check_private(path: Path, *, kind: str = "file") -> None:
-    info = path.lstat()
-    expected = {"file": stat.S_ISREG, "directory": stat.S_ISDIR, "socket": stat.S_ISSOCK}[kind]
-    if not expected(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise Refused("The runtime, session, and socket must be private to their OS user.")
-
-
-def sync_directory(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
-def atomic_json(path: Path, value: Any) -> None:
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, prefix=".zephyr-", delete=False
-    ) as handle:
-        temporary = Path(handle.name)
-        try:
-            json.dump(value, handle, allow_nan=False, separators=(",", ":"))
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-            os.replace(temporary, path)
-            sync_directory(path.parent)
-        finally:
-            temporary.unlink(missing_ok=True)
+    binding: Binding = Field(repr=False)
+    tokens: dict[str, str | float] = Field(repr=False)
 
 
 def read_session(runtime: Path) -> Session:
@@ -69,28 +41,18 @@ def read_session(runtime: Path) -> Session:
     try:
         check_private(runtime, kind="directory")
         check_private(path)
+        if path.stat().st_size > 65_536:
+            raise Refused("The saved session is invalid. Reconnect in settings.", "session_invalid")
         saved = Session.model_validate_json(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raise Refused("Authorize your Zephyr Connect account locally first.") from None
+        raise Refused(
+            "Connect your account in Homebridge plugin settings first.", "no_account"
+        ) from None
     except (ValidationError, UnicodeError):
-        raise Refused("The saved account session is invalid. Reauthorize locally.") from None
+        raise Refused(
+            "The saved account session is invalid. Reconnect in settings.", "session_invalid"
+        ) from None
     return saved
-
-
-@contextmanager
-def runtime_lock(runtime: Path) -> Iterator[None]:
-    runtime.mkdir(mode=0o700, exist_ok=True)
-    check_private(runtime, kind="directory")
-    flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC
-    with os.fdopen(os.open(runtime / "owner.lock", flags, 0o600), "r+") as lock:
-        info = os.fstat(lock.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise Refused("The runtime lock must be a private regular file.")
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise Refused("Stop the existing Zephyr worker before using this runtime.") from None
-        yield
 
 
 def pending_exists(runtime: Path) -> bool:
@@ -98,8 +60,76 @@ def pending_exists(runtime: Path) -> bool:
     return marker.exists() or marker.is_symlink()
 
 
-def mark_pending(runtime: Path) -> None:
-    atomic_json(runtime / "pending.json", {"schema_version": 1})
+def read_pending(runtime: Path) -> PendingCommand | None:
+    if not pending_exists(runtime):
+        return None
+    marker = runtime / "pending.json"
+    check_private(marker)
+    try:
+        return PendingCommand.model_validate_json(marker.read_text(encoding="utf-8"))
+    except ValidationError:
+        raise Refused(
+            "An earlier command needs recovery before control can resume.", "pending_conflict"
+        ) from None
+
+
+def migrate_pending(runtime: Path) -> None:
+    if not pending_exists(runtime):
+        return
+    marker = runtime / "pending.json"
+    check_private(marker)
+    # 0.1.0 recorded only the existence of an uncertain write. Require all
+    # possible affected fields before explicitly acknowledging that marker.
+    if marker.read_text(encoding="utf-8").strip().replace(" ", "") == '{"schema_version":1}':
+        atomic_json(
+            marker, PendingCommand(id=uuid4().hex, operation="unknown").model_dump(mode="json")
+        )
+    read_pending(runtime)
+
+
+def mark_pending(
+    runtime: Path, operation: WriteOperation, value: int, command_id: str
+) -> PendingCommand:
+    pending = PendingCommand(id=command_id, operation=operation, value=value)
+    atomic_json(runtime / "pending.json", pending.model_dump(mode="json"))
+    return pending
+
+
+def confirm_pending(runtime: Path, pending: PendingCommand) -> None:
+    atomic_json(
+        runtime / "pending.json",
+        pending.model_copy(update={"confirmed": True}).model_dump(mode="json"),
+    )
+
+
+def journal_for(binding: Binding, root: Path | None = None) -> Path:
+    base = root or Path(pwd.getpwuid(os.getuid()).pw_dir) / ".zephyr-connect-owners"
+    return base / hashlib.sha256(binding.mac.encode()).hexdigest()
+
+
+@contextmanager
+def binding_owner(binding: Binding, runtime: Path, *, root: Path | None = None) -> Iterator[Path]:
+    journal = journal_for(binding, root)
+    private_directory(journal.parent)
+    try:
+        with runtime_lock(journal):
+            if pending_exists(runtime) and runtime != journal:
+                migrate_pending(runtime)
+                old = read_pending(runtime)
+                current = read_pending(journal)
+                if current and current != old:
+                    raise Refused(
+                        "Two unresolved command journals need recovery.", "pending_conflict"
+                    )
+                if old and current is None:
+                    atomic_json(journal / "pending.json", old.model_dump(mode="json"))
+                clear_pending(runtime)
+            migrate_pending(journal)
+            yield journal
+    except Refused as error:
+        if error.code == "busy":
+            raise Refused("Another worker owns control of this hood.", "binding_busy") from None
+        raise
 
 
 def clear_pending(runtime: Path) -> None:
@@ -108,3 +138,26 @@ def clear_pending(runtime: Path) -> None:
         check_private(marker)
         marker.unlink()
         sync_directory(runtime)
+
+
+def write_health(runtime: Path, code: str) -> None:
+    atomic_json(
+        runtime / "health.json", {"code": code, "updated_at": datetime.now(UTC).isoformat()}
+    )
+
+
+def account_revision(runtime: Path) -> str | None:
+    path = runtime / "authorization.json"
+    try:
+        check_private(path)
+        if path.stat().st_size > 256:
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        revision = data.get("revision") if isinstance(data, dict) else None
+        return (
+            revision
+            if isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{32}", revision)
+            else None
+        )
+    except (OSError, ValueError, Refused):
+        return None

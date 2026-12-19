@@ -1,6 +1,7 @@
 """Disposable Python worker for the cross-process Homebridge test."""
 
 import asyncio
+import json
 import os
 import signal
 import sys
@@ -15,8 +16,17 @@ from zephyr_bridge.service import HoodService
 
 async def run(runtime: Path) -> None:
     service_module.READBACK_INTERVAL_SECONDS = 0
-    service = HoodService(FixtureHood(), runtime, allow_control=True)
+    hood = FixtureHood()
+    service = HoodService(hood, runtime, allow_control=True)
     await service.read()
+    if "slow" in sys.argv:
+        original = hood.async_poll
+
+        async def slow_poll():
+            await asyncio.sleep(9.5)
+            return await original()
+
+        hood.async_poll = slow_poll
     path = runtime / "hood.sock"
     server = await asyncio.start_unix_server(service.handle, path, limit=MAX_REQUEST_BYTES)
     os.chmod(path, 0o600)
@@ -28,6 +38,7 @@ async def run(runtime: Path) -> None:
         server.close()
         await server.wait_closed()
         await service.drain_connections()
+        (runtime / "fixture-writes.json").write_text(json.dumps(hood.writes))
 
 
 if __name__ == "__main__":
