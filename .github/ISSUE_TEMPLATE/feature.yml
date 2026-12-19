@@ -1,0 +1,18 @@
+name: Feature request
+description: Suggest a capability or compatibility improvement
+title: '[Feature]: '
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: Describe the user need and the hood feature involved. Keep all account and device identifiers private.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Requested behavior
+      description: Describe a successful result and any readback considerations.
+    validations:
+      required: true

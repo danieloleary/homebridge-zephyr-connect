@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "zephyr-connect": {
+      "command": "/absolute/path/homebridge-zephyr-connect/.venv/bin/zephyr-mcp",
+      "args": ["--runtime-dir", "/absolute/private/runtime"]
+    }
+  }
+}

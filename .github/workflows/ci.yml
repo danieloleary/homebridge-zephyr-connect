@@ -1,0 +1,91 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    name: Python ${{ matrix.python }} / Node ${{ matrix.node }} / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.12'
+            node: '22'
+          - os: ubuntu-latest
+            python: '3.13'
+            node: '26'
+          - os: macos-latest
+            python: '3.14'
+            node: '24'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - name: Install isolated dependencies
+        run: |
+          uv sync --locked
+          npm ci --ignore-scripts
+      - name: Python quality and fixture tests
+        run: |
+          uv run --locked ruff check zephyr_bridge tests scripts
+          uv run --locked ruff format --check zephyr_bridge tests scripts
+          uv run --locked mypy
+          uv run --locked pytest -q
+      - name: TypeScript quality and real HAP fixtures
+        run: |
+          npm run lint
+          npm run format:check
+          npm run typecheck
+          npm test
+          npm run test:integration
+      - name: Build distribution artifacts
+        run: |
+          uv build --out-dir "$RUNNER_TEMP/zephyr-dist"
+          npm pack --pack-destination "$RUNNER_TEMP/zephyr-dist" --json > "$RUNNER_TEMP/npm-pack.json"
+          .venv/bin/python scripts/check-packages.py "$RUNNER_TEMP/zephyr-dist"
+      - name: Verify CLI entry points
+        run: |
+          uv run --locked zephyr --help
+          uv run --locked zephyr-mcp --help
+  responsive-panel:
+    name: Responsive status panel
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: uv sync --locked --no-dev
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium --only-shell
+      - run: npm run test:ui
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: responsive-panel-screenshots
+          path: test-results
+          if-no-files-found: warn
+          retention-days: 14

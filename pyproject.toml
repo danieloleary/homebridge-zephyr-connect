@@ -1,0 +1,56 @@
+[build-system]
+requires = ["hatchling==1.33.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "olearygood-zephyr-bridge"
+version = "0.1.0"
+description = "Private local worker and MCP server for Zephyr Connect range hoods"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+license = "GPL-3.0-or-later"
+authors = [{ name = "O'Leary Good" }]
+classifiers = ["Operating System :: POSIX :: Linux", "Operating System :: MacOS :: MacOS X"]
+dependencies = [
+  "aiohttp>=3.14,<4",
+  "mcp==2.4.0",
+  "pydantic>=2.12,<3",
+  "pyzephyrconnect==0.3.0",
+]
+
+[project.urls]
+Homepage = "https://olearygood.com/"
+Repository = "https://github.com/danieloleary/homebridge-zephyr-connect"
+Issues = "https://github.com/danieloleary/homebridge-zephyr-connect/issues"
+
+[project.scripts]
+zephyr = "zephyr_bridge.cli:main"
+zephyr-mcp = "zephyr_bridge.mcp_server:main"
+
+[dependency-groups]
+dev = ["mypy==2.5.0", "pytest==9.2.0", "pytest-asyncio>=1.3,<2", "ruff==0.17.8"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["zephyr_bridge"]
+
+[tool.hatch.build.targets.sdist]
+include = ["zephyr_bridge", "README.md", "LICENSE", "pyproject.toml"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+ignore = ["E501"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["zephyr_bridge"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"

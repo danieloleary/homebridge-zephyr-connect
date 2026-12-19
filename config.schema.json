@@ -1,0 +1,28 @@
+{
+  "pluginAlias": "ZephyrConnect",
+  "pluginType": "platform",
+  "singular": true,
+  "headerDisplay": "Connect to the private Zephyr worker after authorizing your Zephyr Connect account. See the commissioning guide in the README.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "name": {
+        "title": "Accessory name",
+        "type": "string",
+        "default": "Range hood",
+        "required": true
+      },
+      "enabled": {
+        "title": "Enable Zephyr accessory",
+        "type": "boolean",
+        "default": false
+      },
+      "socketPath": {
+        "title": "Worker socket (absolute path)",
+        "type": "string",
+        "description": "Use the socket printed by the worker. Homebridge and the worker must run as the same OS user.",
+        "required": true
+      }
+    }
+  }
+}

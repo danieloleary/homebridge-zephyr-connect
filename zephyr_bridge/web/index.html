@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#173d33" />
+    <link rel="icon" href="/icon.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <title>Zephyr Connect | O'Leary Good</title>
+    <script src="/panel.js" defer></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <div class="identity">
+        <img src="/icon.png" width="52" height="52" alt="" />
+        <div>
+          <p class="product">Zephyr Connect</p>
+          <p class="brand">An O’Leary Good product</p>
+        </div>
+      </div>
+      <span class="demo" id="demo" hidden>Demo data</span>
+    </header>
+    <main>
+      <section class="overview" aria-labelledby="title">
+        <div class="title-group">
+          <h1 id="title">Range hood status</h1>
+          <p id="model" class="model">Waiting for the worker…</p>
+        </div>
+        <div class="health">
+          <span class="status" id="status" role="status">Loading</span>
+          <div class="observation">
+            <span>Last cloud read</span>
+            <time id="observed">—</time>
+          </div>
+          <button id="refresh" type="button">Refresh status</button>
+        </div>
+      </section>
+      <p class="notice" id="notice" role="status" hidden></p>
+      <section class="metrics" aria-label="Hood readings">
+        <article class="card">
+          <div class="card-label">
+            <span class="symbol fan-symbol" aria-hidden="true">↻</span>Fan speed
+          </div>
+          <div class="metric" id="fan">—</div>
+          <p id="fan-detail" class="detail">Waiting for a reading</p>
+          <div class="track" aria-hidden="true"><span id="fan-bar"></span></div>
+        </article>
+        <article class="card">
+          <div class="card-label">
+            <span class="symbol light-symbol" aria-hidden="true">☀</span>Cooktop light
+          </div>
+          <div class="metric" id="light">—</div>
+          <p id="light-detail" class="detail">Waiting for a reading</p>
+          <div class="track light-track" aria-hidden="true"><span id="light-bar"></span></div>
+        </article>
+        <article class="card">
+          <div class="card-label">
+            <span class="symbol timer-symbol" aria-hidden="true">◷</span>Delay off
+          </div>
+          <div class="metric" id="timer">—</div>
+          <p id="timer-detail" class="detail">Waiting for a reading</p>
+          <div class="track" aria-hidden="true"><span id="timer-bar"></span></div>
+        </article>
+      </section>
+      <section class="lower-grid" aria-label="Maintenance and connection">
+        <article class="panel filter-panel">
+          <h2>Filter life</h2>
+          <div class="filter-row">
+            <div class="filter-label"><span>Grease filter</span><strong id="grease">—</strong></div>
+            <div class="track filter-track" aria-hidden="true"><span id="grease-bar"></span></div>
+          </div>
+          <div class="filter-row" id="charcoal-row">
+            <div class="filter-label">
+              <span>Charcoal filter</span><strong id="charcoal">—</strong>
+            </div>
+            <div class="track filter-track" aria-hidden="true"><span id="charcoal-bar"></span></div>
+          </div>
+          <p class="detail">Estimated from the hood’s reported usage counters.</p>
+        </article>
+        <article class="panel connection-panel">
+          <h2>Connection</h2>
+          <dl>
+            <div>
+              <dt>Cloud state</dt>
+              <dd id="cloud">—</dd>
+            </div>
+            <div>
+              <dt>Control channel</dt>
+              <dd id="mqtt">—</dd>
+            </div>
+            <div>
+              <dt>Commands</dt>
+              <dd id="control">—</dd>
+            </div>
+          </dl>
+        </article>
+      </section>
+      <footer>
+        <span>Read-only local status</span>
+        <a
+          href="https://github.com/danieloleary/homebridge-zephyr-connect"
+          target="_blank"
+          rel="noopener noreferrer"
+          >Documentation ↗</a
+        >
+      </footer>
+    </main>
+  </body>
+</html>

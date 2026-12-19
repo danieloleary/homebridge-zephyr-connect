@@ -1,0 +1,6 @@
+{
+  "platform": "ZephyrConnect",
+  "name": "Range hood",
+  "enabled": false,
+  "socketPath": "/absolute/private/runtime/hood.sock"
+}

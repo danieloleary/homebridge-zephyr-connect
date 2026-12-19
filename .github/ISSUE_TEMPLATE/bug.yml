@@ -1,0 +1,32 @@
+name: Bug report
+description: Report a reproducible plugin or worker problem
+title: '[Bug]: '
+body:
+  - type: markdown
+    attributes:
+      value: Use synthetic or redacted information. Omit account email, passwords, tokens, MAC addresses, serial numbers, thing names, local addresses, and raw vendor responses.
+  - type: input
+    id: versions
+    attributes:
+      label: Plugin, Homebridge, Node, Python, and OS versions
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Generic hood model (optional)
+      description: Include only the product model code, without a serial or other device identifier.
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Describe fixture steps or the attended behavior observed.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed result
+      description: Include sanitized status or outcome fields if relevant.
+    validations:
+      required: true

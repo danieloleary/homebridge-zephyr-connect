@@ -1,0 +1,30 @@
+# Build and test artifacts
+node_modules/
+dist/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+playwright-report/
+test-results/
+*.tgz
+*.whl
+*.tar.gz
+.DS_Store
+
+# Private account/session data is never part of the project.
+.env
+.env.*
+!.env.example
+runtime/
+.zephyr-connect/
+session.json
+state.json
+pending.json
+owner.lock
+*.sock
+*.pem
+*.key
+*.log
